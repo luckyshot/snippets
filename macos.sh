@@ -115,6 +115,13 @@ GITHUB_DMG_APPS=(
   "luckyshot/youget|YouGet"
 )
 
+# Chrome Web Store extension IDs (the last part of the store URL).
+CHROME_EXTENSIONS=(
+  nngceckbapebfimnlniiiahkandclblb   # Bitwarden
+  ddkjiahejlhfcafbddmgiahcphecmpfh   # uBlock Origin Lite
+  mdjildafknihdffpkfmmpnpoiajfjnjd   # Consent-O-Matic
+)
+
 PI_NPM_PACKAGE="@earendil-works/pi-coding-agent"
 
 # Thaw 3 is the rewrite for macOS 27's single-window menu bar; Thaw 2 only covers up to macOS 26.
@@ -387,6 +394,21 @@ install_github_dmg() {
 }
 for entry in "${GITHUB_DMG_APPS[@]}"; do
   install_github_dmg "${entry%%|*}" "${entry#*|}" || true
+done
+
+log "Chrome extensions"
+# Chrome's "external extensions" mechanism: one JSON file per extension pointing at
+# the Web Store. On its next launch Chrome asks to enable each one. No policy or
+# profile, so Chrome doesn't show "Managed by your organization" and they can be
+# removed normally.
+CHROME_EXT_DIR="$HOME/Library/Application Support/Google/Chrome/External Extensions"
+for id in "${CHROME_EXTENSIONS[@]}"; do
+  if write_if_changed "$CHROME_EXT_DIR/$id.json" \
+    '{ "external_update_url": "https://clients2.google.com/service/update2/crx" }'; then
+    ok "$id added: enable it in Chrome on its next launch"
+  else
+    ok "$id"
+  fi
 done
 
 log "pi.dev"
