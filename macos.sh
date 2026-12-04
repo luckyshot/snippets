@@ -897,7 +897,9 @@ step() {
 }
 
 step "SSH key: add it to your Git host (auth AND signing key) and servers" \
-  "copy:$SSH_KEY.pub" "$(cat "$SSH_KEY.pub")"
+  "copy:$SSH_KEY.pub" "$(cat "$SSH_KEY.pub")" \
+  "GitHub:    https://github.com/settings/ssh/new" \
+  "Bitbucket: https://bitbucket.org/account/settings/ssh-keys/"
 step "NetBird: join your network" "" \
   "netbird up --management-url https://<your-netbird-host>"
 if ! grep -qF "$NO_AI_PROFILE_ID" <<<"$(sudo profiles show -type configuration 2>/dev/null || true)"; then
