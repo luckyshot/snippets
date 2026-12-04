@@ -88,6 +88,8 @@ FORMULAE=(
   dockutil        # rebuilds the Dock
   jq              # parses GitHub release JSON
   blueutil        # Bluetooth on/off from the CLI
+  htop            # process viewer
+  btop            # resource monitor
 )
 
 # Nice to have: a failure is reported at the end and the script carries on.
@@ -658,6 +660,19 @@ if defaults write com.apple.universalaccess mouseDriverCursorSize -float "$CURSO
   ok "pointer size $CURSOR_SIZE (applies after logout)"
 else
   warn "pointer size not set: System Settings > Accessibility > Display > Pointer size"
+fi
+
+# Night Shift 21:00-07:00. macOS has no defaults key for it (it lives in the
+# private CoreBrightness framework), so this uses the third-party "nightlight"
+# CLI. Best-effort: on failure it falls back to a warning.
+NIGHT_SHIFT_FROM="21:00" NIGHT_SHIFT_TO="7:00"
+if ! command -v nightlight &>/dev/null; then
+  brew install smudge/smudge/nightlight &>/dev/null || true
+fi
+if command -v nightlight &>/dev/null && nightlight schedule "$NIGHT_SHIFT_FROM" "$NIGHT_SHIFT_TO" &>/dev/null; then
+  ok "Night Shift $NIGHT_SHIFT_FROM-$NIGHT_SHIFT_TO"
+else
+  warn "Night Shift not set: System Settings > Displays > Night Shift, $NIGHT_SHIFT_FROM to $NIGHT_SHIFT_TO"
 fi
 
 # Battery percentage in the menu bar
