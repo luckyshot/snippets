@@ -649,9 +649,9 @@ defaults write NSGlobalDomain NSAutomaticQuoteSubstitutionEnabled -bool false
 defaults write NSGlobalDomain NSAutomaticDashSubstitutionEnabled -bool false
 defaults write NSGlobalDomain NSAutomaticSpellingCorrectionEnabled -bool false
 
-# Trackpad: tap to click, natural scrolling off (needs logout)
-defaults write com.apple.AppleMultitouchTrackpad Clicking -bool true
-defaults -currentHost write NSGlobalDomain com.apple.mouse.tapBehavior -int 1
+# Trackpad: tap to click off, natural scrolling off (needs logout)
+defaults write com.apple.AppleMultitouchTrackpad Clicking -bool false
+defaults -currentHost write NSGlobalDomain com.apple.mouse.tapBehavior -int 0
 defaults write NSGlobalDomain com.apple.swipescrolldirection -bool false
 
 # Pointer a bit bigger. Best-effort: Apple doesn't document this key, it may not
