@@ -7,7 +7,8 @@
 #   bash <(curl -fsSL https://raw.githubusercontent.com/luckyshot/snippets/main/macos.sh)
 # Not "curl | bash": the script asks for input (sudo, SSH passphrase, git identity).
 #
-# All questions come first; after that it runs unattended.
+# Script questions come first. macOS may still ask for permission or confirmation
+# during setup, and an optional walkthrough follows at the end.
 #
 # ---------------------------------------------------------------------------
 # NOTES FOR MAINTAINERS (humans and AI assistants): read before changing anything
@@ -96,6 +97,7 @@ FORMULAE=(
 CASKS=(
   firefox
   google-chrome
+  vlc
   vscodium
   handy           # handy.computer (community-maintained cask)
   syncthing-app   # renamed from "syncthing"; the plain formula is the CLI-only daemon
@@ -172,13 +174,25 @@ ok()   { printf '\033[1;32m  ✓\033[0m %s\n' "$*"; }
 warn() { printf '\033[1;33m  !\033[0m %s\n' "$*" >&2; WARNINGS+=("$*"); }
 die()  { printf '\033[1;31m  ✗\033[0m %s\n' "$*" >&2; exit 1; }
 
-# Writes $2 to file $1 only if the content differs. Returns 0 if it wrote, 1 if
-# the file was already up to date, so callers can reload only on change.
+# Rename on the same filesystem without treating an existing directory as a
+# destination to move into.
+rename_path() {
+  /usr/bin/perl -e 'rename($ARGV[0], $ARGV[1]) or die "rename: $!\n"' "$1" "$2"
+}
+
+# Returns 0 on change, 1 if unchanged, and 2 on failure.
 write_if_changed() {
-  local file="$1" content="$2"
-  if [[ -f "$file" && "$(cat "$file")" == "$content" ]]; then return 1; fi
-  mkdir -p "$(dirname "$file")"
-  printf '%s\n' "$content" > "$file"
+  local file="$1" content="$2" tmp existing
+  if [[ -f "$file" ]]; then
+    existing=$(cat "$file") || return 2
+    [[ "$existing" != "$content" ]] || return 1
+  fi
+  mkdir -p "${file%/*}" || return 2
+  tmp=$(mktemp "$file.XXXXXX") || return 2
+  if ! printf '%s\n' "$content" > "$tmp" || ! rename_path "$tmp" "$file"; then
+    rm -f "$tmp"
+    return 2
+  fi
 }
 
 # Note on style: "grep -q <<<$(cmd)" instead of "cmd | grep -q". With pipefail,
@@ -193,7 +207,7 @@ MACOS_MAJOR=$(sw_vers -productVersion | cut -d. -f1)
 # Ask for sudo once and keep it alive until the script exits, so long brew
 # installs don't stall waiting for a password halfway through.
 sudo -v
-while true; do sudo -n true; sleep 50; kill -0 "$$" 2>/dev/null || exit; done &
+while kill -0 "$$" 2>/dev/null; do sudo -n -v || exit; sleep 50; done &
 SUDO_KEEPALIVE_PID=$!
 trap 'kill "$SUDO_KEEPALIVE_PID" 2>/dev/null || true' EXIT
 
@@ -218,15 +232,16 @@ log "Computer name"
 # join, so a neutral name is a cheap privacy win. Enter keeps the current one.
 CURRENT_NAME=$(scutil --get ComputerName)
 read -rp "  Computer name [$CURRENT_NAME]: " NEW_NAME
-NEW_NAME=${NEW_NAME:-$CURRENT_NAME}
-# The network name only allows letters, digits and hyphens.
-NEW_HOSTNAME=$(printf '%s' "$NEW_NAME" | tr '[:upper:]' '[:lower:]' | tr -cs 'a-z0-9-' '-' | sed 's/^-*//; s/-*$//')
-if [[ "$NEW_NAME" == "$CURRENT_NAME" && "$(scutil --get LocalHostName)" == "$NEW_HOSTNAME" ]]; then
-  ok "$NEW_NAME ($NEW_HOSTNAME.local)"
+if [[ -z "$NEW_NAME" ]]; then
+  ok "$CURRENT_NAME"
 else
-  sudo scutil --set ComputerName "$NEW_NAME"
+  # A local hostname is a single DNS label.
+  NEW_HOSTNAME=$(printf '%s' "$NEW_NAME" | LC_ALL=C tr '[:upper:]' '[:lower:]' | LC_ALL=C tr -cs 'a-z0-9-' '-' | sed 's/^-*//; s/-*$//')
+  [[ -n "$NEW_HOSTNAME" && ${#NEW_HOSTNAME} -le 63 ]] ||
+    die "Choose a computer name that yields a hostname of 1–63 ASCII letters, digits or hyphens."
   sudo scutil --set HostName "$NEW_HOSTNAME"
   sudo scutil --set LocalHostName "$NEW_HOSTNAME"
+  sudo scutil --set ComputerName "$NEW_NAME"
   ok "renamed to $NEW_NAME ($NEW_HOSTNAME.local)"
 fi
 
@@ -248,11 +263,16 @@ mkdir -p "$HOME/.ssh" && chmod 700 "$HOME/.ssh"
 if [[ -f "$SSH_KEY" ]]; then
   ok "$SSH_KEY exists, not touching it"
 else
+  [[ ! -e "$SSH_KEY.pub" && ! -L "$SSH_KEY.pub" ]] ||
+    die "$SSH_KEY.pub exists without its private key. Restore the private key or move the public key aside."
   printf '  Generating an ed25519 key. Use a passphrase: the Keychain remembers it.\n'
   ssh-keygen -t ed25519 -a 100 -C "$USER@$(scutil --get LocalHostName)" -f "$SSH_KEY"
 fi
 # Git signing and the final summary need the public half; rebuild it if it went missing.
-[[ -f "$SSH_KEY.pub" ]] || ssh-keygen -y -f "$SSH_KEY" > "$SSH_KEY.pub"
+if [[ ! -s "$SSH_KEY.pub" ]]; then
+  SSH_PUBLIC_KEY=$(ssh-keygen -y -f "$SSH_KEY") || die "Couldn't read $SSH_KEY"
+  write_if_changed "$SSH_KEY.pub" "$SSH_PUBLIC_KEY" || die "Couldn't restore $SSH_KEY.pub"
+fi
 
 SSH_CONFIG="$HOME/.ssh/config"
 touch "$SSH_CONFIG" && chmod 600 "$SSH_CONFIG"
@@ -278,7 +298,7 @@ else
   sysadminctl -screenLock immediate -password - || warn "screen lock not set: System Settings > Lock Screen"
 fi
 
-printf '\n  That was the last question. The rest runs on its own.\n'
+printf '\n  Setup will continue. macOS may ask for permissions or confirmation.\n'
 
 # ---------------------------------------------------------------------------
 # 2. Homebrew
@@ -289,10 +309,15 @@ if [[ -x "$BREW_PREFIX/bin/brew" ]]; then
   ok "installed"
 else
   # Installs the Xcode Command Line Tools too if missing.
-  NONINTERACTIVE=1 /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
+  BREW_INSTALLER=$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh) ||
+    die "Couldn't download the Homebrew installer."
+  NONINTERACTIVE=1 /bin/bash -c "$BREW_INSTALLER"
+  unset BREW_INSTALLER
 fi
 
-eval "$("$BREW_PREFIX/bin/brew" shellenv)"
+[[ -x "$BREW_PREFIX/bin/brew" ]] || die "Homebrew was not installed at $BREW_PREFIX."
+BREW_SHELLENV=$("$BREW_PREFIX/bin/brew" shellenv) || die "Couldn't initialize Homebrew."
+eval "$BREW_SHELLENV"
 SHELLENV_LINE="eval \"\$($BREW_PREFIX/bin/brew shellenv)\""
 grep -qxF "$SHELLENV_LINE" "$HOME/.zprofile" 2>/dev/null || echo "$SHELLENV_LINE" >> "$HOME/.zprofile"
 
@@ -327,25 +352,30 @@ fi
 
 log "Thaw (menu bar manager)"
 # Ice is unmaintained and broken on macOS 26+; replace it if an earlier run installed it.
-if grep -qxF "jordanbaird-ice" <<<"$INSTALLED"; then
-  brew uninstall --cask --zap jordanbaird-ice
-  ok "removed Ice"
-fi
 # Use the stable cask unless this Mac needs Thaw 3 and stable is still on 2.x;
 # once Thaw 3 becomes stable, the next run switches back to the stable cask by itself.
-THAW_STABLE_VERSION=$(brew info --cask --json=v2 thaw | jq -r '.casks[0].version')
-if (( MACOS_MAJOR >= THAW_V3_MIN_MACOS )) && [[ "$THAW_STABLE_VERSION" == 2.* ]]; then
-  THAW_CASK="thaw@beta"; THAW_OTHER="thaw"
+if THAW_STABLE_VERSION=$(brew info --cask --json=v2 thaw | jq -er '.casks[0].version'); then
+  if (( MACOS_MAJOR >= THAW_V3_MIN_MACOS )) && [[ "$THAW_STABLE_VERSION" == 2.* ]]; then
+    THAW_CASK="thaw@beta"; THAW_OTHER="thaw"
+  else
+    THAW_CASK="thaw"; THAW_OTHER="thaw@beta"
+  fi
+  if grep -qxF "$THAW_OTHER" <<<"$INSTALLED" && ! brew uninstall --cask "$THAW_OTHER"; then
+    warn "couldn't switch from $THAW_OTHER to $THAW_CASK"
+  elif grep -qxF "$THAW_CASK" <<<"$INSTALLED" || brew install --cask "$THAW_CASK"; then
+    ok "$THAW_CASK"
+    if grep -qxF "jordanbaird-ice" <<<"$INSTALLED"; then
+      if brew uninstall --cask jordanbaird-ice; then
+        ok "removed Ice"
+      else
+        warn "couldn't remove Ice"
+      fi
+    fi
+  else
+    warn "failed to install $THAW_CASK"
+  fi
 else
-  THAW_CASK="thaw"; THAW_OTHER="thaw@beta"
-fi
-if grep -qxF "$THAW_OTHER" <<<"$INSTALLED"; then
-  brew uninstall --cask "$THAW_OTHER"   # the two casks conflict
-fi
-if grep -qxF "$THAW_CASK" <<<"$INSTALLED"; then
-  ok "$THAW_CASK"
-else
-  brew install --cask "$THAW_CASK" || warn "failed to install $THAW_CASK"
+  warn "couldn't determine which Thaw version to install"
 fi
 
 log "GitHub release apps"
@@ -355,22 +385,25 @@ log "GitHub release apps"
 install_github_dmg() {
   local repo="$1" app="$2"
   local target="/Applications/$app.app"
-  local release latest installed asset url digest tmp mnt copied=false
+  local release latest installed asset url digest tmp copied=false
 
   release=$(curl -fsSL "https://api.github.com/repos/$repo/releases/latest") || { warn "$app: can't reach GitHub"; return 1; }
-  latest=$(jq -r '.tag_name // empty | ltrimstr("v")' <<<"$release")
-  [[ -n "$latest" ]] || { warn "$app: no release found (GitHub rate limit?)"; return 1; }
+  latest=$(jq -er '.tag_name | select(type == "string" and length > 0) | ltrimstr("v")' <<<"$release") ||
+    { warn "$app: no valid release found"; return 1; }
 
   installed=$(defaults read "$target/Contents/Info" CFBundleShortVersionString 2>/dev/null || true)
   if [[ "$installed" == "$latest" ]]; then ok "$app $installed"; return 0; fi
 
-  asset=$(jq -c '[.assets[] | select(.name | endswith(".dmg"))][0] // empty' <<<"$release")
-  [[ -n "$asset" ]] || { warn "$app: no .dmg in release $latest"; return 1; }
-  url=$(jq -r '.browser_download_url' <<<"$asset")
-  digest=$(jq -r '.digest // empty | ltrimstr("sha256:")' <<<"$asset")
-  [[ -n "$digest" ]] || { warn "$app: no checksum published, refusing to install unverified"; return 1; }
+  asset=$(jq -ec '[.assets[] | select(.name | endswith(".dmg"))][0]' <<<"$release") ||
+    { warn "$app: no .dmg in release $latest"; return 1; }
+  url=$(jq -er '.browser_download_url | select(startswith("https://"))' <<<"$asset") ||
+    { warn "$app: invalid download URL"; return 1; }
+  digest=$(jq -er '.digest | select(test("^sha256:[0-9a-fA-F]{64}$")) | ltrimstr("sha256:")' <<<"$asset") ||
+    { warn "$app: no valid SHA-256 checksum published"; return 1; }
 
-  tmp=$(mktemp -d)
+  # Stage next to the destination so both moves are on the same filesystem.
+  tmp=$(mktemp -d "/Applications/.macos-bootstrap.XXXXXX") ||
+    { warn "$app: couldn't stage an update in /Applications"; return 1; }
   if ! curl -fsSL -o "$tmp/app.dmg" "$url"; then
     warn "$app: download failed"; rm -rf "$tmp"; return 1
   fi
@@ -378,19 +411,42 @@ install_github_dmg() {
     warn "$app: checksum mismatch, not installing"; rm -rf "$tmp"; return 1
   fi
 
-  mnt=$(hdiutil attach -nobrowse -readonly -noautoopen "$tmp/app.dmg" | awk -F'\t' '/\/Volumes\//{print $NF}')
-  if [[ -n "$mnt" && -d "$mnt/$app.app" ]]; then
-    # Copy out first, swap after: a failed copy never leaves you without the old app.
-    ditto "$mnt/$app.app" "$tmp/$app.app" && copied=true
+  if ! hdiutil attach -nobrowse -readonly -noautoopen -mountpoint "$tmp/mount" "$tmp/app.dmg" >/dev/null; then
+    warn "$app: couldn't mount the disk image"
+    rm -f "$tmp/app.dmg"
+    rmdir "$tmp/mount" 2>/dev/null || true
+    rmdir "$tmp" || warn "$app: staging directory remains at $tmp"
+    return 1
   fi
-  [[ -n "$mnt" ]] && hdiutil detach -quiet "$mnt"
+  [[ -d "$tmp/mount/$app.app" ]] && ditto "$tmp/mount/$app.app" "$tmp/new.app" && copied=true
+  if ! hdiutil detach -quiet "$tmp/mount"; then
+    warn "$app: couldn't detach the disk image at $tmp/mount"
+    return 1
+  fi
 
-  if [[ "$copied" == true ]] && rm -rf "$target" && mv "$tmp/$app.app" "$target"; then
-    ok "$app ${installed:+$installed -> }$latest"
-  else
-    warn "$app: couldn't install from the disk image"
+  if [[ "$copied" != true ]]; then
+    warn "$app: couldn't copy the application from the disk image"
+    rm -rf "$tmp"
+    return 1
+  fi
+  if [[ -e "$target" || -L "$target" ]] && ! rename_path "$target" "$tmp/previous.app"; then
+    warn "$app: couldn't move the existing application aside"
+    rm -rf "$tmp"
+    return 1
+  fi
+  if ! rename_path "$tmp/new.app" "$target"; then
+    if [[ -e "$tmp/previous.app" || -L "$tmp/previous.app" ]]; then
+      if [[ -e "$target" || -L "$target" ]] || ! rename_path "$tmp/previous.app" "$target"; then
+        warn "$app: update and rollback failed; previous app is at $tmp/previous.app"
+        return 1
+      fi
+    fi
+    warn "$app: couldn't install the update"
+    rm -rf "$tmp"
+    return 1
   fi
   rm -rf "$tmp"
+  ok "$app ${installed:+$installed -> }$latest"
 }
 for entry in "${GITHUB_DMG_APPS[@]}"; do
   install_github_dmg "${entry%%|*}" "${entry#*|}" || true
@@ -406,8 +462,10 @@ for id in "${CHROME_EXTENSIONS[@]}"; do
   if write_if_changed "$CHROME_EXT_DIR/$id.json" \
     '{ "external_update_url": "https://clients2.google.com/service/update2/crx" }'; then
     ok "$id added: enable it in Chrome on its next launch"
-  else
+  elif [[ $? -eq 1 ]]; then
     ok "$id"
+  else
+    warn "$id: couldn't write Chrome extension configuration"
   fi
 done
 
@@ -833,9 +891,16 @@ if brew update && brew upgrade && brew cleanup --prune=$BREW_CLEANUP_DAYS; then
   echo "OK"
 else
   osascript -e 'display notification "See ~/Library/Logs/brew-maintenance.log" with title "Homebrew maintenance failed"'
+  exit 1
 fi
 EOF
 )
+
+xml_escape() {
+  sed 's/\&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g' <<<"$1"
+}
+BREW_MAINT_SCRIPT_XML=$(xml_escape "$BREW_MAINT_SCRIPT")
+BREW_MAINT_LOG_XML=$(xml_escape "$BREW_MAINT_LOG")
 BREW_MAINT_PLIST_CONTENT=$(cat <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -843,37 +908,59 @@ BREW_MAINT_PLIST_CONTENT=$(cat <<EOF
 <dict>
   <key>Label</key><string>$BREW_MAINT_LABEL</string>
   <key>ProgramArguments</key>
-  <array><string>/bin/bash</string><string>$BREW_MAINT_SCRIPT</string></array>
+  <array><string>/bin/bash</string><string>$BREW_MAINT_SCRIPT_XML</string></array>
   <key>StartCalendarInterval</key>
   <dict>
     <key>Weekday</key><integer>$BREW_MAINT_WEEKDAY</integer>
     <key>Hour</key><integer>$BREW_MAINT_HOUR</integer>
     <key>Minute</key><integer>0</integer>
   </dict>
-  <key>StandardOutPath</key><string>$BREW_MAINT_LOG</string>
-  <key>StandardErrorPath</key><string>$BREW_MAINT_LOG</string>
+  <key>StandardOutPath</key><string>$BREW_MAINT_LOG_XML</string>
+  <key>StandardErrorPath</key><string>$BREW_MAINT_LOG_XML</string>
   <key>ProcessType</key><string>Background</string>
   <key>LowPriorityIO</key><true/>
 </dict>
 </plist>
 EOF
 )
-BREW_MAINT_CHANGED=false
-write_if_changed "$BREW_MAINT_SCRIPT" "$BREW_MAINT_CONTENT" && BREW_MAINT_CHANGED=true
-chmod +x "$BREW_MAINT_SCRIPT"
-write_if_changed "$BREW_MAINT_PLIST" "$BREW_MAINT_PLIST_CONTENT" && BREW_MAINT_CHANGED=true
+schedule_brew_maintenance() {
+  local plist_changed=false domain service
+  if write_if_changed "$BREW_MAINT_SCRIPT" "$BREW_MAINT_CONTENT"; then
+    :
+  elif [[ $? -ne 1 ]]; then
+    warn "couldn't write $BREW_MAINT_SCRIPT"
+    return
+  fi
+  if [[ ! -x "$BREW_MAINT_SCRIPT" ]] && ! chmod u+x "$BREW_MAINT_SCRIPT"; then
+    warn "couldn't make $BREW_MAINT_SCRIPT executable"
+    return
+  fi
+  if write_if_changed "$BREW_MAINT_PLIST" "$BREW_MAINT_PLIST_CONTENT"; then
+    plist_changed=true
+  elif [[ $? -ne 1 ]]; then
+    warn "couldn't write $BREW_MAINT_PLIST"
+    return
+  fi
 
-LAUNCHD_DOMAIN="gui/$(id -u)"
-if [[ "$BREW_MAINT_CHANGED" == true ]]; then
-  launchctl bootout "$LAUNCHD_DOMAIN/$BREW_MAINT_LABEL" 2>/dev/null || true
-fi
-if launchctl print "$LAUNCHD_DOMAIN/$BREW_MAINT_LABEL" &>/dev/null; then
-  ok "scheduled (log: $BREW_MAINT_LOG)"
-elif launchctl bootstrap "$LAUNCHD_DOMAIN" "$BREW_MAINT_PLIST"; then
-  ok "scheduled: run it now with 'launchctl kickstart $LAUNCHD_DOMAIN/$BREW_MAINT_LABEL'"
-else
-  warn "couldn't load the Homebrew maintenance job: re-run the script"
-fi
+  domain="gui/$(id -u)"
+  service="$domain/$BREW_MAINT_LABEL"
+  if launchctl print "$service" &>/dev/null; then
+    if [[ "$plist_changed" == false ]]; then
+      ok "scheduled (log: $BREW_MAINT_LOG)"
+      return
+    fi
+    if ! launchctl bootout "$service"; then
+      warn "couldn't unload the old schedule; log out and back in to load the updated job"
+      return
+    fi
+  fi
+  if launchctl bootstrap "$domain" "$BREW_MAINT_PLIST"; then
+    ok "scheduled: run it now with 'launchctl kickstart $service'"
+  else
+    warn "couldn't load the Homebrew maintenance job: re-run the script"
+  fi
+}
+schedule_brew_maintenance
 
 # ---------------------------------------------------------------------------
 # Done
