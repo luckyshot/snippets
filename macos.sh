@@ -98,6 +98,8 @@ CASKS=(
   firefox
   google-chrome
   vlc
+  loop            # window manager (MrKai77/Loop)
+  macshot         # screenshots and screen recording (sw33tLie/macshot)
   vscodium
   handy           # handy.computer (community-maintained cask)
   syncthing-app   # renamed from "syncthing"; the plain formula is the CLI-only daemon
@@ -771,6 +773,94 @@ defaults write com.apple.finder NewWindowTarget -string "PfHm"               # n
 defaults write com.apple.desktopservices DSDontWriteNetworkStores -bool true  # no .DS_Store on SMB
 defaults write com.apple.desktopservices DSDontWriteUSBStores -bool true     # ...or USB drives
 chflags nohidden "$HOME/Library"
+
+# Finder right-click menu: "New Terminal at Folder" and "Copy Name". The full path
+# is built in: hold Option for "Copy as Pathname" (Opt+Cmd+C).
+defaults write pbs NSServicesStatus -dict-add \
+  '"com.apple.Terminal - New Terminal at Folder - newTerminalAtFolder"' \
+  '{ "enabled_context_menu" = 1; "enabled_services_menu" = 1; "presentation_modes" = { ContextMenu = 1; ServicesMenu = 1; }; }'
+
+# "Copy Name" is an Automator Quick Action, generated here.
+COPY_NAME_DIR="$HOME/Library/Services/Copy Name.workflow/Contents"
+COPY_NAME_INFO=$(cat <<'EOF'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>NSServices</key>
+  <array>
+    <dict>
+      <key>NSMenuItem</key><dict><key>default</key><string>Copy Name</string></dict>
+      <key>NSMessage</key><string>runWorkflowAsService</string>
+      <key>NSRequiredContext</key><dict><key>NSApplicationIdentifier</key><string>com.apple.finder</string></dict>
+      <key>NSSendFileTypes</key><array><string>public.item</string></array>
+    </dict>
+  </array>
+</dict>
+</plist>
+EOF
+)
+COPY_NAME_FLOW=$(cat <<'EOF'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>AMApplicationBuild</key><string>523</string>
+  <key>AMApplicationVersion</key><string>2.10</string>
+  <key>AMDocumentVersion</key><string>2</string>
+  <key>actions</key>
+  <array>
+    <dict>
+      <key>action</key>
+      <dict>
+        <key>AMAccepts</key>
+        <dict>
+          <key>Container</key><string>List</string>
+          <key>Optional</key><true/>
+          <key>Types</key><array><string>com.apple.cocoa.string</string></array>
+        </dict>
+        <key>AMActionVersion</key><string>2.0.3</string>
+        <key>AMProvides</key>
+        <dict>
+          <key>Container</key><string>List</string>
+          <key>Types</key><array><string>com.apple.cocoa.string</string></array>
+        </dict>
+        <key>ActionBundlePath</key><string>/System/Library/Automator/Run Shell Script.action</string>
+        <key>ActionName</key><string>Run Shell Script</string>
+        <key>ActionParameters</key>
+        <dict>
+          <key>COMMAND_STRING</key>
+          <string>names=$(for f in "$@"; do basename "$f"; done)
+printf '%s' "$names" | LANG=en_US.UTF-8 pbcopy</string>
+          <key>CheckedForUserDefaultShell</key><true/>
+          <key>inputMethod</key><integer>1</integer>
+          <key>shell</key><string>/bin/bash</string>
+          <key>source</key><string></string>
+        </dict>
+        <key>BundleIdentifier</key><string>com.apple.RunShellScript</string>
+        <key>Class Name</key><string>RunShellScriptAction</string>
+      </dict>
+    </dict>
+  </array>
+  <key>connectors</key><dict/>
+  <key>workflowMetaData</key>
+  <dict>
+    <key>serviceInputTypeIdentifier</key><string>com.apple.Automator.fileSystemObject</string>
+    <key>serviceApplicationBundleID</key><string>com.apple.finder</string>
+    <key>workflowTypeIdentifier</key><string>com.apple.Automator.servicesMenu</string>
+  </dict>
+</dict>
+</plist>
+EOF
+)
+for pair in "Info.plist|$COPY_NAME_INFO" "document.wflow|$COPY_NAME_FLOW"; do
+  if write_if_changed "$COPY_NAME_DIR/${pair%%|*}" "${pair#*|}"; then
+    :
+  elif [[ $? -ne 1 ]]; then
+    warn "couldn't write the Copy Name Quick Action"
+  fi
+done
+/System/Library/CoreServices/pbs -update || true   # reload the Services menu
 
 # Save and print dialogs: expanded by default; new documents saved locally, not to iCloud
 defaults write NSGlobalDomain NSNavPanelExpandedStateForSaveMode -bool true
