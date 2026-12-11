@@ -89,6 +89,7 @@ FORMULAE=(
   dockutil        # rebuilds the Dock
   jq              # parses GitHub release JSON
   blueutil        # Bluetooth on/off from the CLI
+  duti            # sets default apps for file types
   htop            # process viewer
   btop            # resource monitor
 )
@@ -117,6 +118,8 @@ CASKS=(
 GITHUB_DMG_APPS=(
   "luckyshot/disk-analyzer-lite|Disk Analyzer Lite"
   "luckyshot/youget|YouGet"
+  "luckyshot/teext|Teext"
+  "luckyshot/screeen|Screeen"
 )
 
 # Chrome Web Store extension IDs (the last part of the store URL).
@@ -133,6 +136,11 @@ THAW_V3_MIN_MACOS=27
 
 DEFAULT_BROWSER="firefox"
 DEFAULT_BROWSER_APP="/Applications/Firefox.app"
+
+# Plain text and Markdown open in Teext.
+TEXT_EDITOR_ID="io.github.luckyshot.teext"
+TEXT_EDITOR_APP="/Applications/Teext.app"
+TEXT_EXTENSIONS=(md txt)
 
 # Finder is always first and can't be removed, so it's not listed here.
 DOCK_APPS=(
@@ -480,7 +488,7 @@ else
 fi
 
 # ---------------------------------------------------------------------------
-# 4. Default browser
+# 4. Default apps
 # ---------------------------------------------------------------------------
 
 log "Default browser: $DEFAULT_BROWSER"
@@ -493,6 +501,23 @@ elif [[ -d "$DEFAULT_BROWSER_APP" ]]; then
   ok "requested: confirm the macOS dialog"
 else
   warn "$DEFAULT_BROWSER_APP not installed, default browser unchanged"
+fi
+
+log "Text files open in Teext"
+if [[ -d "$TEXT_EDITOR_APP" ]]; then
+  "$LSREGISTER" -f "$TEXT_EDITOR_APP" || true
+  for ext in "${TEXT_EXTENSIONS[@]}"; do
+    # duti -x prints the app name, its path and its bundle ID, one per line.
+    if [[ "$(duti -x "$ext" 2>/dev/null | sed -n 3p)" == "$TEXT_EDITOR_ID" ]]; then
+      ok ".$ext"
+    elif duti -s "$TEXT_EDITOR_ID" ".$ext" all; then
+      ok ".$ext set"
+    else
+      warn "couldn't make Teext the default for .$ext: Finder > Get Info > Open with > Change All"
+    fi
+  done
+else
+  warn "$TEXT_EDITOR_APP not installed, text file defaults unchanged"
 fi
 
 # ---------------------------------------------------------------------------
@@ -930,6 +955,23 @@ ok "Power Nap off"
 # ---------------------------------------------------------------------------
 # 10. Wallpaper and Dock
 # ---------------------------------------------------------------------------
+
+log "Open at login"
+# Screeen's own "Open at Login" menu item uses SMAppService, which only the app can
+# call for itself. A System Events login item does the same job from a script
+# (that menu item won't show a check for it). Uses the same Automation permission
+# as the wallpaper below.
+for app in Screeen; do
+  if [[ ! -d "/Applications/$app.app" ]]; then
+    warn "$app not installed, not added to login items"
+  elif grep -qxF "$app" <<<"$(osascript -e 'tell application "System Events" to get the name of every login item' 2>/dev/null | tr ',' '\n' | sed 's/^ *//')"; then
+    ok "$app"
+  elif osascript -e "tell application \"System Events\" to make login item at end with properties {path:\"/Applications/$app.app\", hidden:false}" >/dev/null; then
+    ok "$app added"
+  else
+    warn "$app not added to login items: System Settings > General > Login Items"
+  fi
+done
 
 log "Wallpaper"
 # Plain black, generated locally (1x1 PNG, macOS scales it) so we don't depend on
