@@ -785,6 +785,11 @@ fi
 # Battery percentage in the menu bar
 defaults -currentHost write com.apple.controlcenter BatteryShowPercentage -bool true
 
+# Tighter menu bar icons, so more fit beside the notch. Undo with
+# "defaults -currentHost delete -globalDomain <key>". Applies after logout.
+defaults -currentHost write -globalDomain NSStatusItemSpacing -int 8
+defaults -currentHost write -globalDomain NSStatusItemSelectionPadding -int 6
+
 # Finder
 defaults write com.apple.finder AppleShowAllFiles -bool true                 # dotfiles (toggle: Cmd+Shift+.)
 defaults write com.apple.finder ShowPathbar -bool true
