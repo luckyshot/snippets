@@ -922,6 +922,22 @@ defaults write com.apple.ActivityMonitor ShowCategory -int 0                  # 
 defaults write com.apple.ActivityMonitor SortColumn -string "CPUUsage"
 defaults write com.apple.ActivityMonitor SortDirection -int 0
 
+# VLC subtitles: "Small" text. VLC 3 keeps its settings in a text file, not in
+# defaults. freetype-rel-fontsize: 0 auto, 20 smaller, 18 small, 16 normal,
+# 12 large, 6 larger. VLC only creates vlcrc on first launch; a file holding just
+# this setting is fine, VLC fills in the rest.
+VLCRC="$HOME/Library/Preferences/org.videolan.vlc/vlcrc"
+VLC_SUB_SIZE=18
+if grep -qxF "freetype-rel-fontsize=$VLC_SUB_SIZE" "$VLCRC" 2>/dev/null; then
+  :
+elif grep -qE '^#?freetype-rel-fontsize=' "$VLCRC" 2>/dev/null; then
+  sed -i '' -E "s/^#?freetype-rel-fontsize=.*/freetype-rel-fontsize=$VLC_SUB_SIZE/" "$VLCRC" ||
+    warn "VLC subtitle size not set: VLC > Settings > Subtitles/OSD > Size: Small"
+else
+  { mkdir -p "${VLCRC%/*}" && printf '\n[freetype]\nfreetype-rel-fontsize=%s\n' "$VLC_SUB_SIZE" >> "$VLCRC"; } ||
+    warn "VLC subtitle size not set: VLC > Settings > Subtitles/OSD > Size: Small"
+fi
+
 # Don't open Photos on every phone/SD card plug, don't nag about Time Machine on new disks
 defaults -currentHost write com.apple.ImageCapture disableHotPlug -bool true
 defaults write com.apple.TimeMachine DoNotOfferNewDisksForBackup -bool true
