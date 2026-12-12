@@ -938,6 +938,25 @@ else
     warn "VLC subtitle size not set: VLC > Settings > Subtitles/OSD > Size: Small"
 fi
 
+# VSCodium: wrap long lines. settings.json may hold comments (JSONC), which jq
+# can't parse: then the existing value is edited in place, or it's left to you.
+CODIUM_SETTINGS="$HOME/Library/Application Support/VSCodium/User/settings.json"
+CODIUM_WRAP_FIX="VSCodium word wrap not set: Settings > Editor: Word Wrap > on"
+if [[ ! -s "$CODIUM_SETTINGS" ]]; then
+  write_if_changed "$CODIUM_SETTINGS" '{
+  "editor.wordWrap": "on"
+}' || warn "$CODIUM_WRAP_FIX"
+elif grep -qE '"editor\.wordWrap"[[:space:]]*:[[:space:]]*"on"' "$CODIUM_SETTINGS"; then
+  :
+elif grep -qE '"editor\.wordWrap"[[:space:]]*:' "$CODIUM_SETTINGS"; then
+  sed -i '' -E 's/("editor\.wordWrap"[[:space:]]*:[[:space:]]*)"[^"]*"/\1"on"/' "$CODIUM_SETTINGS" ||
+    warn "$CODIUM_WRAP_FIX"
+elif CODIUM_JSON=$(jq --indent 2 '. + {"editor.wordWrap": "on"}' "$CODIUM_SETTINGS" 2>/dev/null); then
+  write_if_changed "$CODIUM_SETTINGS" "$CODIUM_JSON" || warn "$CODIUM_WRAP_FIX"
+else
+  warn "$CODIUM_WRAP_FIX (settings.json has comments, not edited)"
+fi
+
 # Don't open Photos on every phone/SD card plug, don't nag about Time Machine on new disks
 defaults -currentHost write com.apple.ImageCapture disableHotPlug -bool true
 defaults write com.apple.TimeMachine DoNotOfferNewDisksForBackup -bool true
